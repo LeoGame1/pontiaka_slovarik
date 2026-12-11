@@ -38,7 +38,7 @@ from services import (
 )
 from states.support_states import SupportStates
 from states.user_states import TranslatorStates
-from utils.helpers import esc, format_entries
+from utils.helpers import esc, format_entries, looks_pontic
 
 BASE_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = BASE_DIR / "assets"
@@ -87,6 +87,12 @@ NOT_FOUND = (
     "К сожалению, такого слова пока нет в нашем словаре 😔\n\n"
     "Попробуй другое слово или отправь запрос в техническую поддержку, "
     "чтобы предложить его добавление."
+)
+
+TRANSLATOR_PROMPT = (
+    "Напиши слово на русском языке, которое хочешь перевести.\n\n"
+    "Можно и наоборот: напиши понтийское слово (греческими буквами) или его транскрипцию — "
+    "я найду перевод на русский."
 )
 
 
@@ -160,10 +166,7 @@ async def check_subscription(callback: CallbackQuery, bot: Bot):
 @dp.message(F.text == BTN_TRANSLATOR)
 async def open_translator(message: Message, state: FSMContext):
     await state.set_state(TranslatorStates.waiting_word)
-    await message.answer(
-        "Напиши слово на русском языке, которое хочешь перевести",
-        reply_markup=back_menu(),
-    )
+    await message.answer(TRANSLATOR_PROMPT, reply_markup=back_menu())
 
 
 @dp.message(F.text == BTN_SUPPORT)
@@ -181,7 +184,7 @@ async def about(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "ℹ️ «Понтийский словарик» помогает находить переводы "
-        "русских слов на понтийский язык."
+        "русских слов на понтийский язык и наоборот."
     )
 
 
@@ -358,13 +361,28 @@ async def search_word(message: Message):
         await message.answer("Слишком длинный запрос. Напиши слово или короткую фразу.")
         return
 
-    # 1. Точное совпадение
+    # Запрос греческими буквами: ищем среди понтийских слов и показываем русский перевод
+    if looks_pontic(query):
+        found = await dictionary_service.search_by_pontic(query)
+        if found:
+            await message.answer(f"🔎 <b>Найдено по понтийскому слову:</b>\n\n{format_entries(found)}")
+        else:
+            await message.answer(NOT_FOUND)
+        return
+
+    # 1. Точное совпадение с русским словом
     entries = await dictionary_service.search(query)
     if entries:
         await message.answer(f"🔎 <b>Результат поиска:</b>\n\n{format_entries(entries)}")
         return
 
-    # 2. Другие формы слова
+    # 2. Точное совпадение с транскрипцией
+    by_transcription = await dictionary_service.search_by_transcription(query)
+    if by_transcription:
+        await message.answer(f"🔎 <b>Найдено по транскрипции:</b>\n\n{format_entries(by_transcription)}")
+        return
+
+    # 3. Другие формы слова
     similar = await dictionary_service.search_similar(query)
     if similar:
         await message.answer(
@@ -373,7 +391,7 @@ async def search_word(message: Message):
         )
         return
 
-    # 3. Слово внутри выражений
+    # 4. Слово внутри выражений
     in_phrases = await dictionary_service.search_in_phrases(query)
     if in_phrases:
         await message.answer(
@@ -381,7 +399,7 @@ async def search_word(message: Message):
         )
         return
 
-    # 4. Подсказки на случай опечатки
+    # 5. Подсказки на случай опечатки
     suggestions = await dictionary_service.suggest_spelling(query)
     if suggestions:
         await message.answer(

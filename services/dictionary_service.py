@@ -16,6 +16,7 @@ from utils.helpers import (
     normalize_russian,
     pontic_key,
     pontic_loose_key,
+    pontic_search_key,
     russian_stem,
 )
 
@@ -31,7 +32,7 @@ class BusyError(Exception):
     """Сейчас уже идёт замена словаря."""
 
 
-# ---------------------------------------------------------------- поиск
+# ---------------------------------------------------------------- поиск по русскому слову
 async def search(query: str) -> list[DictionaryEntry]:
     """Точное совпадение (без учёта регистра, ё/е и знаков препинания)."""
     norm = normalize_russian(query)
@@ -98,30 +99,58 @@ async def search_in_phrases(query: str, limit: int = 10) -> list[DictionaryEntry
     return found[:limit]
 
 
+# ---------------------------------------------------------------- обратный поиск
+async def search_by_pontic(query: str, limit: int = 10) -> list[DictionaryEntry]:
+    """Поиск по понтийскому слову (греческими буквами): без регистра и ударений.
+
+    Сначала точное совпадение, затем (от 3 букв) вхождение в более длинные записи."""
+    key = pontic_search_key(query)
+    if not key:
+        return []
+    entries = await all_rows()
+    exact = [e for e in entries if pontic_search_key(e.pontic) == key]
+    if exact:
+        return exact[:limit]
+    if len(key) >= 3:
+        return [e for e in entries if key in pontic_search_key(e.pontic)][:limit]
+    return []
+
+
+async def search_by_transcription(query: str, limit: int = 10) -> list[DictionaryEntry]:
+    """Поиск по транскрипции (русскими буквами): без регистра, ё/е, ударений и знаков препинания."""
+    key = normalize_russian(query)
+    if not key:
+        return []
+    entries = await all_rows()
+    return [e for e in entries if normalize_russian(e.transcription) == key][:limit]
+
+
+def _close_entries(key: str, mapping: dict, limit: int) -> list[DictionaryEntry]:
+    """Записи, чьи ключи похожи на запрос по написанию (на случай опечатки)."""
+    close = difflib.get_close_matches(key, list(mapping), n=limit * 2, cutoff=0.75)
+    result, seen = [], set()
+    for k in close:
+        entry = mapping[k]
+        if entry.id not in seen:
+            seen.add(entry.id)
+            result.append(entry)
+        if len(result) == limit:
+            break
+    return result
+
+
 async def suggest_spelling(query: str, limit: int = 3) -> list[DictionaryEntry]:
-    """Подсказки на случай опечатки: слова из словаря, похожие по написанию."""
+    """Подсказки на случай опечатки: похожие русские слова и транскрипции из словаря."""
     norm = normalize_russian(query)
     if len(norm) < 3:
         return []
-
-    async with session_factory() as session:
-        rows = await session.execute(select(DictionaryEntry.russian_norm).distinct())
-        norms = [row[0] for row in rows]
-
-    close = difflib.get_close_matches(norm, norms, n=limit, cutoff=0.75)
-    if not close:
-        return []
-
-    async with session_factory() as session:
-        result = await session.scalars(
-            select(DictionaryEntry).where(DictionaryEntry.russian_norm.in_(close))
-        )
-        entries = list(result)
-
-    by_norm: dict[str, DictionaryEntry] = {}
+    entries = await all_rows()
+    mapping: dict[str, DictionaryEntry] = {}
     for entry in entries:
-        by_norm.setdefault(entry.russian_norm, entry)  # одна подсказка на слово
-    return [by_norm[n] for n in close if n in by_norm]
+        mapping.setdefault(entry.russian_norm, entry)
+    for entry in entries:
+        mapping.setdefault(normalize_russian(entry.transcription), entry)
+    return _close_entries(norm, mapping, limit)
 
 
 async def rebuild_norms() -> int:

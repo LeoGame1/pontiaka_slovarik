@@ -94,3 +94,26 @@ def check_pontic_text(text: str) -> list[str]:
 
 def page_count(total: int, size: int) -> int:
     return max(1, (total + size - 1) // size)
+
+_LATIN_LOOKALIKES = str.maketrans("abezhikmnoptyx", "αβεζηικμνορτυχ")
+
+
+def pontic_search_key(value) -> str:
+    """Ключ поиска по понтийскому слову: без регистра и ударений, латинские двойники греческих
+    букв (Z, o, p...) приравниваются к греческим."""
+    return pontic_loose_key(value).translate(_LATIN_LOOKALIKES)
+
+
+def looks_pontic(text: str) -> bool:
+    """Запрос похож на понтийское слово: в нём есть греческие (или латинские) буквы."""
+    for ch in text:
+        if not ch.isalpha():
+            continue
+        if _is_greek(ch):
+            return True
+        try:
+            if unicodedata.name(ch).startswith("LATIN"):
+                return True
+        except ValueError:
+            pass
+    return False
